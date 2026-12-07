@@ -1,6 +1,15 @@
 /* 路由、導覽、旅行列表、總覽、匯出入（階段 1） */
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],DAY=864e5;
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const URLRE=/(?:https?:\/\/|www\.)[^\s<>"'\u3000-\u303f\uff00-\uffef]+/gi;
+function scanLinks(s){s=String(s??'');const r=[];let m;URLRE.lastIndex=0;
+while((m=URLRE.exec(s))){let u=m[0];if(/^www\./i.test(u)&&m.index&&/[\w@.\-\/]/.test(s[m.index-1]))continue;
+while(/[.,;:!?'"\]}>]$/.test(u)||(u.endsWith(')')&&!u.includes('(')))u=u.slice(0,-1);
+if(u.replace(/^(?:https?:\/\/|www\.)/i,'').length<3)continue;
+let lb=u.replace(/^https?:\/\//i,'').replace(/\/$/,'');if(lb.length>30)lb=lb.slice(0,28)+'…';
+r.push({i:m.index,j:m.index+u.length,html:`<a class="lnk" href="${esc(/^www\./i.test(u)?'https://'+u:u)}" target="_blank" rel="noopener noreferrer">${esc(lb)}</a>`});URLRE.lastIndex=m.index+u.length}return r}
+const linkify=s=>{s=String(s??'');let o='',p=0;for(const l of scanLinks(s)){o+=esc(s.slice(p,l.i))+l.html;p=l.j}return o+esc(s.slice(p))};
+const linkList=s=>scanLinks(s).map(l=>l.html).join(' ');
 const todayStr=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
 const dd=(a,b)=>Math.round((new Date(a)-new Date(b))/DAY),nDays=t=>dd(t.end,t.start)+1,fmt=d=>d.replace(/-/g,'/');
 const agoDays=ts=>Math.floor((Date.now()-ts)/DAY),mb=n=>n<1?'不到 1 MB':n.toFixed(n<10?1:0)+' MB';
@@ -11,10 +20,10 @@ const tripMB=t=>(new Blob([JSON.stringify(t)]).size+t.items.reduce((a,i)=>a+(i.p
 const needBackup=t=>remind>0&&t.meta.modifiedAt>(t.meta.lastBackupAt||0)&&(!t.meta.lastBackupAt||agoDays(t.meta.lastBackupAt)>=remind);
 
 /* ---------- 路由與導覽 ---------- */
-async function route(){const p=location.hash.slice(2).split('/');
+async function route(top){const p=location.hash.slice(2).split('/');
 if(p[0]=='trip'){cur=await DB.get(p[1]);if(!cur){location.hash='#/';return}if(p[2]=='item'){nav(cur,'timeline');$('#main').innerHTML=formPage(cur,p[3],p[4]);formInit();scrollTo(0,0);return}
 const pg=PAGES.find(x=>x[0]==p[2])?p[2]:'overview';nav(cur,pg);
-$('#main').innerHTML=(pg=='overview'?overview(cur):pg=='timeline'?timelinePage(cur):pg=='expenses'?expensesPage(cur):pg=='packing'?packingPage(cur):pg=='wishlist'?wishlistPage(cur):stub(cur,pg));if(pg=='overview')daysUI();if(pg=='expenses')exInit();if(pg=='timeline')tlAfter();if(pg=='packing')pkRender();if(pg=='wishlist')wlRender();scrollTo(0,0)}
+const y=scrollY;$('#main').innerHTML=(pg=='overview'?overview(cur):pg=='timeline'?timelinePage(cur):pg=='expenses'?expensesPage(cur):pg=='packing'?packingPage(cur):pg=='wishlist'?wishlistPage(cur):stub(cur,pg));if(pg=='overview'){daysUI();descLinks()}if(pg=='expenses')exInit();if(pg=='timeline')tlAfter();if(pg=='packing')pkRender();if(pg=='wishlist')wlRender();if(top)scrollTo(0,0);else{scrollTo(0,y);document.querySelector('#main .ic>.panel')?.scrollIntoView({block:'nearest'})}}
 else{cur=null;$('#side').hidden=true;$('#tabs').hidden=true;$('#top').innerHTML='<h1>Trip</h1>';$('#main').innerHTML=await tripsPage()}}
 function nav(t,pg){const l=PAGES.map(([k,n])=>`<a href="#/trip/${t.id}/${k}" class="${k==pg?'on':''}">${n}</a>`).join('');
 $('#side').hidden=false;$('#tabs').hidden=false;$('#side').innerHTML=`<a href="#/" style="padding-left:0">← 我的旅行</a><div class="tn">${esc(t.name)}</div><div class="mt" style="margin-bottom:12px">${fmt(t.start)} – ${fmt(t.end)}</div>${l}`;
@@ -69,11 +78,12 @@ return`<h1 style="margin-top:14px">旅行總覽</h1><div class="cols"><div class
 <label class="f">旅行名稱 *<input id="name" value="${esc(t.name)}"></label><div class="err" id="e-name" hidden>請輸入旅行名稱</div>
 <div class="g2"><label class="f">出發日期 *<input type="date" id="d1" value="${t.start}"></label><label class="f">結束日期 *<input type="date" id="d2" value="${t.end}"></label></div>
 <div class="days" id="days"></div><div class="err" id="e-date" hidden>結束日期不能早於出發日期</div>
-<label class="f">行程簡介<textarea id="desc">${esc(t.description)}</textarea></label></fieldset></div>
+<label class="f">行程簡介<textarea id="desc">${esc(t.description)}</textarea></label><div class="hint" id="dlk" hidden></div></fieldset></div>
 <div class="col2"><fieldset><legend>目的地與幣別</legend><label class="f">目的地（用於天氣預報）</label><div style="display:flex;gap:8px"><input id="dest" value="${esc(t.destination.name)}" aria-label="目的地" style="margin:0"><button class="btn" type="button" data-g="dgeo">查詢座標</button></div><div class="hint" id="dgs">${t.destination.lat!=null?`已定位：${t.destination.lat.toFixed(3)}, ${t.destination.lng.toFixed(3)}。`:'尚未定位。'}當天行程沒有地點座標時，天氣以目的地為準。</div>
 <label class="f">主幣別<select id="cur"><option value="TWD">TWD 新台幣</option><option>JPY</option><option>USD</option><option>EUR</option><option>KRW</option></select></label></fieldset>
 <fieldset><legend>旅伴名單</legend><div id="mems">${mems()}</div><button class="btn sm" data-a="addm" type="button" style="margin-top:10px">＋ 新增旅伴</button><div class="hint" id="mh"></div><div class="err" id="e-mem" hidden>旅伴名稱不可空白或重複</div></fieldset></div></div>
 <div id="warn"></div><div class="bar"><button class="btn" data-a="rst">還原</button><button class="btn main" data-a="sv">儲存</button></div><div id="sm"></div>`}
+function descLinks(){const e=$('#dlk');if(!e)return;const h=linkList($('#desc')?.value);e.hidden=!h;e.innerHTML=h?'簡介中的連結：'+h:''}
 function daysUI(){const n=$('#d1')&&$('#d2')?(new Date($('#d2').value)-new Date($('#d1').value))/DAY+1:0;if(!$('#days'))return;$('#e-date').hidden=n>0||!$('#d1').value||!$('#d2').value;$('#days').innerHTML=n>0?`共 <b>${n}</b> 天 ${n>1?(n-1)+' 晚':'當日來回'}`:'請設定正確的日期'}
 const memUI=()=>{if($('#mh'))$('#mh').textContent=mem.length==1?'目前只有 1 人：付款人、分擔與分帳欄位會自動隱藏。':`共 ${mem.length} 人：第一位為你本人，無法移除。`};
 function renderMems(){$('#mems').innerHTML=mem.map((m,i)=>`<div class="mem"><input value="${esc(m.name)}" data-i="${i}" aria-label="旅伴 ${i+1}"><span class="me">${i?'':'（我）'}</span>${i?`<button class="btn sm" data-a="rmm" data-i="${i}" type="button">移除</button>`:''}</div>`).join('');memUI()}
@@ -106,12 +116,12 @@ else if(a=='rmm'){mem.splice(+b.dataset.i,1);renderMems();return}
 else if(a=='rmc'){cover=null;$('#cv').style.backgroundImage='';$('#cv').textContent='尚未設定封面圖';$('#rmc').hidden=true;return}
 else if(a=='sv'){save(false);return}else if(a=='sy'){save(true);return}else if(a=='wn'){$('#warn').innerHTML='';return}
 else if(a=='rst'){route();return}else return;route()});
-document.addEventListener('input',e=>{if(e.target.dataset.i!=null&&mem)mem[e.target.dataset.i].name=e.target.value;if(e.target.id=='d1'||e.target.id=='d2')daysUI()});
+document.addEventListener('input',e=>{if(e.target.dataset.i!=null&&mem)mem[e.target.dataset.i].name=e.target.value;if(e.target.id=='d1'||e.target.id=='d2')daysUI();if(e.target.id=='desc')descLinks()});
 document.addEventListener('change',async e=>{const x=e.target;
 if(x.id=='rm'){remind=+x.value;await DB.setMeta('settings',{remind});route()}
 if(x.id=='file'){const f=x.files[0];x.value='';if(!f)return;try{await importObj(JSON.parse(await f.text()))}catch(err){ui.msg={e:1,t:'檔案內容無法讀取，請確認是正確的 JSON 檔。'};route()}}
 if(x.id=='cf'&&x.files[0]){const f=x.files[0];try{cover=await compress(f);$('#cv').style.backgroundImage=`url(${cover})`;$('#cv').textContent='';$('#rmc').hidden=false}catch(err){alert(tr('這張圖片無法讀取'))}x.value=''}});
 document.addEventListener('keydown',e=>{if(e.key=='Enter'&&e.target.id=='nn')$('[data-a=nok]').click()});
-addEventListener('hashchange',()=>{ui={panel:null,msg:null};route()});
+addEventListener('hashchange',()=>{ui={panel:null,msg:null};route(true)});
 (async()=>{try{remind=(await DB.getMeta('settings'))?.remind??14}catch(e){}route()})();
 if('serviceWorker' in navigator&&location.protocol.startsWith('http'))addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
